@@ -3,6 +3,7 @@ import sys
 import os
 
 import torch
+import shutil
 sys.path.insert(0, os.path.dirname(__file__))
 import numpy as np
 import joblib
@@ -22,6 +23,9 @@ if __name__ == '__main__':
     parser.add_argument("--checkpoint",  type=str, default='./weights/hawor/checkpoints/hawor.ckpt')
     parser.add_argument("--infiller_weight",  type=str, default='./weights/hawor/checkpoints/infiller.pt')
     parser.add_argument("--vis_mode",  type=str, default='world', help='cam | world')
+    parser.add_argument("--output_path", type=str, default=None,
+                        help="Optional full path (.mp4) for the rendered video. "
+                             "If not set, defaults to <video_dir>/vis_<start>_<end>/aitviewer/video_0.mp4")
     args = parser.parse_args()
 
     start_idx, end_idx, seq_folder, imgfiles = detect_track_video(args)
@@ -94,20 +98,32 @@ if __name__ == '__main__':
     right_dict['vertices'] = torch.einsum('ij,btnj->btni', R_x, right_dict['vertices'].cpu())
     
     # Here we use aitviewer(https://github.com/eth-ait/aitviewer) for simple visualization.
+    rendered_video_path = None
     if args.vis_mode == 'world': 
         output_pth = os.path.join(seq_folder, f"vis_{vis_start}_{vis_end}")
         if not os.path.exists(output_pth):
             os.makedirs(output_pth)
         image_names = imgfiles[vis_start:vis_end]
         print(f"vis {vis_start} to {vis_end}")
-        run_vis2_on_video(left_dict, right_dict, output_pth, img_focal, image_names, R_c2w=R_c2w_sla_all[vis_start:vis_end], t_c2w=t_c2w_sla_all[vis_start:vis_end])
+        rendered_video_path = run_vis2_on_video(left_dict, right_dict, output_pth, img_focal, image_names, R_c2w=R_c2w_sla_all[vis_start:vis_end], t_c2w=t_c2w_sla_all[vis_start:vis_end], interactive=False)
     elif args.vis_mode == 'cam':
         output_pth = os.path.join(seq_folder, f"vis_{vis_start}_{vis_end}")
         if not os.path.exists(output_pth):
             os.makedirs(output_pth)
         image_names = imgfiles[vis_start:vis_end]
         print(f"vis {vis_start} to {vis_end}")
-        run_vis2_on_video_cam(left_dict, right_dict, output_pth, img_focal, image_names, R_w2c=R_w2c_sla_all[vis_start:vis_end], t_w2c=t_w2c_sla_all[vis_start:vis_end])
+        rendered_video_path = run_vis2_on_video_cam(left_dict, right_dict, output_pth, img_focal, image_names, R_w2c=R_w2c_sla_all[vis_start:vis_end], t_w2c=t_w2c_sla_all[vis_start:vis_end], interactive=False)
+
+    if args.output_path is not None:
+        if rendered_video_path is None or not os.path.exists(rendered_video_path):
+            print(f"[WARN] expected rendered video not found at {rendered_video_path}, --output_path ignored")
+        else:
+            dst = os.path.abspath(args.output_path)
+            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+            shutil.move(rendered_video_path, dst)
+            print(f"saved rendered video to: {dst}")
+    elif rendered_video_path is not None:
+        print(f"saved rendered video to: {rendered_video_path}")
 
     print("finish")
 

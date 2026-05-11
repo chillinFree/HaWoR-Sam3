@@ -5,6 +5,33 @@ from abc import abstractmethod
 
 import matplotlib.cm as cm
 import numpy as np
+
+# --- Force EGL backend for headless rendering on servers without X display ---
+# aitviewer's HeadlessRenderer relies on moderngl-window's "headless" Window,
+# which by default calls moderngl.create_standalone_context() without a
+# `backend` argument. On Linux moderngl then falls back to the X11 backend and
+# crashes with `XOpenDisplay: cannot open display` on machines without an X
+# server. We monkey-patch the headless Window to request the EGL backend so
+# rendering works fully off-screen on a GPU server.
+import moderngl
+from moderngl_window.context.headless.window import Window as _HeadlessWindow
+
+_HEADLESS_GL_BACKEND = os.environ.get("HAWOR_HEADLESS_GL_BACKEND", "egl")
+
+
+def _init_mgl_context_egl(self):
+    backend = self._backend or _HEADLESS_GL_BACKEND
+    self._ctx = moderngl.create_standalone_context(
+        require=self.gl_version_code,
+        backend=backend,
+    )
+    self._create_fbo()
+    self.use()
+
+
+_HeadlessWindow.init_mgl_context = _init_mgl_context_egl
+# -----------------------------------------------------------------------------
+
 from aitviewer.headless import HeadlessRenderer
 from aitviewer.renderables.billboard import Billboard
 from aitviewer.renderables.meshes import Meshes

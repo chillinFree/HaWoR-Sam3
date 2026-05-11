@@ -8,6 +8,10 @@
 /hot3d/data_downloader/*.json
 /hot3d/mano_v1_2
 
+## my test data
+test_video/
+head_rgb_left/
+outputs/
 
 .vscode/
 **/.DS_Store
@@ -77,3 +81,4 @@ ipython_config.py
 
 vis.mp4
 imgui.ini
+
