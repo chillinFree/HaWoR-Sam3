@@ -77,10 +77,18 @@ def hawor_motion_estimation(args, start_idx, end_idx, seq_folder):
     for k, idx in enumerate(tid):
         trk = tracks[idx]
 
-        valid = np.array([t['det'] for t in trk])        
+        valid = np.array([t['det'] for t in trk])
+        # SAM3 dual-prompt collision-drop leaves a full-length placeholder track
+        # with every frame det=False / det_box=zeros. Pulling it into the
+        # opposite side would give parse_chunks() duplicated frame numbers and
+        # cause every chunk to be shorter than HAWOR_MIN_CHUNK_LEN, dropping
+        # the whole side silently.
+        if valid.sum() == 0:
+            print(f"  skip track {idx}: 0 valid det (placeholder from SAM3 collision drop)")
+            continue
         is_right = np.concatenate([t['det_handedness'] for t in trk])[valid]
-        
-        if is_right.sum() / len(is_right) < 0.5:
+
+        if is_right.mean() < 0.5:
             left_trk.extend(trk)
         else:
             right_trk.extend(trk)
@@ -146,7 +154,13 @@ def hawor_motion_estimation(args, start_idx, end_idx, seq_folder):
         else:
             is_right = np.ones((len(boxes), 1))
 
-        frame_chunks, boxes_chunks = parse_chunks(frame, boxes, min_len=1)
+        # min_len bumped from 1 to 8 (env-overridable). With the SAM3+YOLO
+        # detector path each obj_id is a full-length track filled in via
+        # interpolate_bboxes above, so this primarily protects against very
+        # short / spurious chunks that would otherwise force the infiller to
+        # extrapolate from a single anchor.
+        min_chunk_len = int(os.environ.get('HAWOR_MIN_CHUNK_LEN', '8'))
+        frame_chunks, boxes_chunks = parse_chunks(frame, boxes, min_len=min_chunk_len)
         frame_chunks_all[idx] = frame_chunks
 
         if len(frame_chunks) == 0:
@@ -289,6 +303,15 @@ def hawor_infiller(args, start_idx, end_idx, frame_chunks_all):
     # runing fillingnet for this video
     frame_list = torch.tensor(list(range(pred_trans.size(1))))
     pred_valid = (pred_valid > 0).numpy()
+    # When one hand has no cam-space anchors at all (e.g. SAM3 dual-prompt
+    # dropped that side), require only one valid hand in the anchor frame
+    # instead of both. Otherwise the search never finds sum()==2 and
+    # filling_preprocess gets an all-zero window -> NaN output.
+    both_hands_have_data = bool((pred_valid.sum(axis=-1) > 0).all())
+    anchor_need = 2 if both_hands_have_data else 1
+    if not both_hands_have_data:
+        print(f"[infiller] only one hand has cam-space data; "
+              f"falling back to single-hand anchor (need={anchor_need}).")
     for k, idx in enumerate([1, 0]):
         missing = ~pred_valid[idx]
 
@@ -298,8 +321,12 @@ def hawor_infiller(args, start_idx, end_idx, frame_chunks_all):
         print(f"run infiller on {idx2hand[idx]} hand ...")
         for frame_ck in tqdm(frame_chunks):
             start_shift = -1
-            while frame_ck[0] + start_shift >= 0 and pred_valid[:, frame_ck[0] + start_shift].sum() != 2:
+            while frame_ck[0] + start_shift >= 0 and pred_valid[:, frame_ck[0] + start_shift].sum() < anchor_need:
                 start_shift -= 1  # Shift to find the previous valid frame as start
+            if frame_ck[0] + start_shift < 0:
+                # No valid anchor before this chunk; clamp to the start of the
+                # sequence so filling has a real (rather than empty) window.
+                start_shift = -int(frame_ck[0])
             print(f"run infiller on frame {frame_ck[0] + start_shift} to frame {min(len(imgfiles)-1, frame_ck[0] + start_shift + filling_length)}")
 
             frame_start = frame_ck[0]
